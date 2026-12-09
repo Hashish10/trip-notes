@@ -145,11 +145,19 @@ function applyLang(){const h=document.documentElement;h.lang=LANG;h.dir=LANG==='
   $('#bBack').textContent=t('رجوع','Back');$('#bSave').textContent=t('حفظ','Save')}
 
 /* ---------- البيانات: كلها على الجهاز ---------- */
-const LS='yiwu.app.v1';let S={items:{},dirty:0,bk:0},DB=null,BK=null;
-function openDB(){return new Promise((res,rej)=>{let r;try{r=indexedDB.open('yiwu',1)}catch(e){return rej(e)}r.onupgradeneeded=()=>{r.result.createObjectStore('kv');r.result.createObjectStore('ph')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
-function tx(st,mode,fn){return new Promise((res,rej)=>{const x=DB.transaction(st,mode);const q=fn(x.objectStore(st));x.oncomplete=()=>res(q?q.result:undefined);x.onerror=x.onabort=()=>rej(x.error)})}
+const LS='yiwu.app.v1';let S={items:{},dirty:0,bk:0},DB=null,HASDB=false,BK=null;
+function openDB(ver){return new Promise((res,rej)=>{let r;try{r=ver?indexedDB.open('yiwu',ver):indexedDB.open('yiwu')}catch(e){return rej(e)}
+  r.onupgradeneeded=()=>{const d=r.result;['kv','ph'].forEach(n=>{if(!d.objectStoreNames.contains(n))d.createObjectStore(n)})};
+  r.onsuccess=()=>{const d=r.result;if(!d.objectStoreNames.contains('kv')||!d.objectStoreNames.contains('ph')){const v=d.version+1;d.close();openDB(v).then(res,rej);return}
+    d.onversionchange=()=>{try{d.close()}catch(e){}};d.onclose=()=>{if(DB===d)DB=null};res(d)};
+  r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error('blocked'))})}
+function tx0(st,mode,fn){return new Promise((res,rej)=>{const x=DB.transaction(st,mode);const q=fn(x.objectStore(st));x.oncomplete=()=>res(q?q.result:undefined);x.onerror=x.onabort=()=>rej(x.error||new Error('aborted'))})}
+/* iOS بيقفل اتصال قاعدة البيانات لما التطبيق يروح للخلفية: نفتحه تاني ونعيد المحاولة مرة */
+let reopening=null;
+function reopenDB(){if(!reopening)reopening=(async()=>{try{if(DB)DB.close()}catch(e){}DB=null;DB=await openDB();return DB})().finally(()=>{reopening=null});return reopening}
+async function tx(st,mode,fn){if(!DB)await reopenDB();try{return await tx0(st,mode,fn)}catch(e){await reopenDB();return tx0(st,mode,fn)}}
 function mergeIn(items){let n=0;(items||[]).forEach(r=>{if(!r||typeof r!=='object'||!r.id)return;const l=S.items[r.id];if(!l||(r.u||0)>(l.u||0)){S.items[r.id]=r;n++}});return n}
-function save(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}if(DB)tx('kv','readwrite',s=>s.put(JSON.parse(JSON.stringify(S)),'state')).catch(()=>{})}
+function save(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}if(HASDB)tx('kv','readwrite',s=>s.put(JSON.parse(JSON.stringify(S)),'state')).catch(()=>{})}
 const cfgDef={cny:7,usd:50,sea:150,air:8,mode:'sea',customs:30,agent:5,other:0,fee:15,ful:35,hotelZh:'',hotelAr:'',d1:'',d2:''};
 function cfg(){const o=Object.assign({},cfgDef,S.items.cfg||{});['cny','usd','sea','air','customs','agent','other','fee','ful'].forEach(k=>{o[k]=num(o[k])??cfgDef[k]});return o}
 const list=k=>Object.values(S.items).filter(x=>x.k===k&&!x.del);
@@ -158,7 +166,7 @@ function updSync(){const el=$('#sync'),n=Object.keys(S.items).length;
   if(syncOn()){const w=!!(S.pend||(syncErr&&syncErr!=='net'));el.classList.toggle('w',w);
     el.textContent=syncing?t('مزامنة…','Syncing…'):syncErr&&syncErr!=='net'?t('المزامنة واقفة','Sync stopped'):S.pend?S.pend+(syncErr==='net'?t(' مستني نت',' waiting for net'):t(' مستني رفع',' to upload')):syncErr==='net'?t('أوفلاين','Offline'):t('متزامن ✓','Synced ✓');return}
   el.classList.toggle('w',!!(n&&S.dirty));el.textContent=!n?t('على الجهاز','On device'):S.dirty?S.dirty+t(' بدون نسخة',' no backup'):t('نسخة محدّثة ✓','Backed up ✓')}
-function hydrate(){if(!DB)return;document.querySelectorAll('img[data-ph]:not([src])').forEach(im=>{tx('ph','readonly',s=>s.get(im.dataset.ph)).then(d=>{if(typeof d==='string'&&d.startsWith('data:image/'))im.src=d}).catch(()=>{})})}
+function hydrate(){if(!HASDB)return;document.querySelectorAll('img[data-ph]:not([src])').forEach(im=>{tx('ph','readonly',s=>s.get(im.dataset.ph)).then(d=>{if(typeof d==='string'&&d.startsWith('data:image/'))im.src=d}).catch(()=>{})})}
 const noInst=()=>{try{return localStorage.getItem('yiwu.noinst')==='1'}catch(e){return false}};
 /* ---------- المزامنة عبر مستودع GitHub خاص (اختيارية) ---------- */
 let SY={repo:'',token:'',api:'https://api.github.com',ph:{}},syncing=false,syncErr='',syncAt=0,syncTimer=null;
@@ -171,8 +179,9 @@ function gh(path,o={}){return fetch(SY.api+'/repos/'+SY.repo+path,{method:o.meth
 function syncMsg(){if(!syncErr)return'';if(syncErr==='net')return t('مفيش نت دلوقتي. هيتزامن لما النت يرجع.','No internet right now. It will sync when you are back online.');
   if(syncErr==='http 401')return t('المفتاح غلط أو انتهت مدته. اعمل مفتاح جديد وحطه في الإعداد.','The token is wrong or expired. Create a new one and enter it in setup.');
   if(syncErr==='http 404'||syncErr==='http 403')return t('المستودع مش موجود أو المفتاح مالوش صلاحية Contents: Read and write عليه.','Repository not found, or the token lacks Contents: Read and write on it.');
+  if(/IDBDatabase|IndexedDB|transaction|database/i.test(syncErr))return t('مشكلة مؤقتة في تخزين الجهاز. اقفل التطبيق خالص وافتحه تاني. بياناتك محفوظة.','A temporary device-storage problem. Fully close the app and open it again. Your data is safe.');
   return t('خطأ في المزامنة: ','Sync error: ')+syncErr}
-async function syncPhotos(){if(!DB)return;const ref=new Set();Object.values(S.items).forEach(x=>{if(!x.del&&x.k!=='d')(x.ph||[]).forEach(p=>ref.add(p))});
+async function syncPhotos(){if(!HASDB)return;const ref=new Set();Object.values(S.items).forEach(x=>{if(!x.del&&x.k!=='d')(x.ph||[]).forEach(p=>ref.add(p))});
   const have=new Set(await tx('ph','readonly',s=>s.getAllKeys()));let down=0;
   for(const id of ref){if(!/^[\w-]+$/.test(id))continue;
     if(have.has(id)){if(SY.ph[id])continue;const d=await tx('ph','readonly',s=>s.get(id));if(typeof d!=='string')continue;
@@ -217,9 +226,9 @@ const standalone=()=>navigator.standalone===true||(window.matchMedia&&matchMedia
 async function init(){
   try{const r=JSON.parse(localStorage.getItem(LS));if(r&&r.items)S=Object.assign(S,r)}catch(e){}
   applyLang();render();
-  try{DB=await openDB();const st=await tx('kv','readonly',s=>s.get('state'));
+  try{DB=await openDB();HASDB=true;const st=await tx('kv','readonly',s=>s.get('state'));
     if(st&&st.items){mergeIn(Object.values(st.items));S.dirty=Math.max(S.dirty||0,st.dirty||0);S.bk=Math.max(S.bk||0,st.bk||0)}
-    save()}catch(e){DB=null}
+    save()}catch(e){DB=null;HASDB=false}
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   if($('#sheet').hidden)render();
   sync();
@@ -449,7 +458,7 @@ function liveHTML(){if(F.k!=='q')return'';const c=calc(F.w);if(!c)return'<div cl
   const r=(a,b)=>`<span>${a}</span><span class="n">${b}</span>`;
   return `<div class="live">${r(t('البضاعة','Goods'),fmt(c.goods,1))}${r(t('عمولة الوكيل','Agent fee'),fmt(c.comm,1))}${r(t('الشحن','Shipping')+' ('+(c.mode==='air'?t('جوي','air'):t('بحري','sea'))+')',c.ship==null?'<span class="note">'+t('ناقص بيانات الكرتونة','carton data missing')+'</span>':fmt(c.ship,1))}${r(t('جمارك وضرايب ','Duty and taxes ')+fmt(c.cr)+'%',fmt(c.cust,1))}<span class="tot">${t('واصل للقطعة','Landed per piece')}</span><span class="tot n">${fmt(c.landed,1)} ${EGP()}</span>${c.profit!=null?r(t('ربح القطعة','Profit per piece'),fmt(c.profit,1)+' '+EGP())+r(t('الهامش / العائد','Margin / ROI'),fmt(c.margin,0)+'% / '+fmt(c.roi,0)+'%'):''}${c.bench?r(t('تكلفتي الحالية','My current cost'),fmt(c.bench,1)+' '+EGP())+r(t('الفرق عن تكلفتي','Versus my cost'),(c.vs>0?'+':'')+fmt(c.vs,0)+'%'):''}${num(F.w.moq)?r(t('تكلفة طلبية الـ MOQ','Cost of an MOQ order'),fmt(c.landed*num(F.w.moq))+' '+EGP()):''}</div>`}
 function phHTML(){if(!['s','q','n','d','g'].includes(F.k))return'';const doc=F.k==='d';
-  return `<div class="card"><h2>${doc?t('الصور والملفات','Images and files'):t('الصور','Photos')}</h2><div class="ph">${F.w.ph.map((p,i)=>`<span class="t"><img data-ph="${esc(p)}" alt="${t('صورة','Photo')} ${i+1}" data-a="img" data-i="${i}"><button type="button" data-a="rmph" data-i="${i}" aria-label="${t('حذف الصورة','Remove photo')}">×</button></span>`).join('')}${DB?'<label class="btn s" style="cursor:pointer">＋ '+(doc?t('صورة أو PDF','Image or PDF'):t('صورة','Photo'))+'<input id="phIn" type="file" accept="'+(doc?'image/*,application/pdf':'image/*')+'" hidden></label>':''}</div>${doc&&(F.w.orig||[]).length?`<p class="muted" style="margin:8px 0 0">${t('ملفات أصلية محفوظة: ','Original files kept: ')}${F.w.orig.map(o=>esc(o.name)).join('، ')}</p>`:''}<p class="muted" id="phMsg" style="margin:8px 0 0">${DB?(doc?t('صورة أو screenshot أو PDF. الـ PDF بيتحول لصور تتفتح من غير نت، والأصل بيفضل محفوظ.','A photo, screenshot or PDF. A PDF is turned into images that open offline, and the original is kept.'):(F.k==='g'?t('صورة المنتج اللي بتدور عليه: من المعرض أو screenshot من صفحته. اضغط عليها تتفتح كبيرة توريها للبائع.','A photo of the product you are looking for: from your gallery or a screenshot of its listing. Tap it to open large and show the seller.'):t('الكارت، واجهة المحل، المنتج. بتتحفظ على الجهاز من غير نت.','Card, shop front, product. Saved on the device, no internet needed.'))):t('الصور مش متاحة في وضع التصفح الخاص.','Photos are unavailable in private browsing.')}</p></div>`}
+  return `<div class="card"><h2>${doc?t('الصور والملفات','Images and files'):t('الصور','Photos')}</h2><div class="ph">${F.w.ph.map((p,i)=>`<span class="t"><img data-ph="${esc(p)}" alt="${t('صورة','Photo')} ${i+1}" data-a="img" data-i="${i}"><button type="button" data-a="rmph" data-i="${i}" aria-label="${t('حذف الصورة','Remove photo')}">×</button></span>`).join('')}${HASDB?'<label class="btn s" style="cursor:pointer">＋ '+(doc?t('صورة أو PDF','Image or PDF'):t('صورة','Photo'))+'<input id="phIn" type="file" accept="'+(doc?'image/*,application/pdf':'image/*')+'" hidden></label>':''}</div>${doc&&(F.w.orig||[]).length?`<p class="muted" style="margin:8px 0 0">${t('ملفات أصلية محفوظة: ','Original files kept: ')}${F.w.orig.map(o=>esc(o.name)).join('، ')}</p>`:''}<p class="muted" id="phMsg" style="margin:8px 0 0">${HASDB?(doc?t('صورة أو screenshot أو PDF. الـ PDF بيتحول لصور تتفتح من غير نت، والأصل بيفضل محفوظ.','A photo, screenshot or PDF. A PDF is turned into images that open offline, and the original is kept.'):(F.k==='g'?t('صورة المنتج اللي بتدور عليه: من المعرض أو screenshot من صفحته. اضغط عليها تتفتح كبيرة توريها للبائع.','A photo of the product you are looking for: from your gallery or a screenshot of its listing. Tap it to open large and show the seller.'):t('الكارت، واجهة المحل، المنتج. بتتحفظ على الجهاز من غير نت.','Card, shop front, product. Saved on the device, no internet needed.'))):t('الصور مش متاحة في وضع التصفح الخاص.','Photos are unavailable in private browsing.')}</p></div>`}
 function drawForm(){const d=spec(F.k);$('#shT').textContent=(F.isNew&&F.k!=='cfg'&&F.k!=='sync'?t('إضافة ','New '):'')+d.t;
   let extra='';
   if(F.k==='s'&&!F.isNew){const qs=list('q').filter(q=>q.sid===F.w.id);extra=`<div class="card"><h2>${t('أسعار المورد ده','This supplier\'s quotes')}</h2>${qs.length?'<div class="wrap" style="gap:6px">'+qs.map(q=>{const c=calc(q);return `<button class="item" data-a="editQ" data-id="${esc(q.id)}"><span class="row"><span class="sp">${esc(q.prod)}</span><b class="n">¥${fmt(num(q.price),2)}</b><span class="muted n">${c?fmt(c.landed,1)+' '+EGP():''}</span></span></button>`}).join('')+'</div>':'<p class="muted" style="margin:0">'+t('لسه مفيش.','None yet.')+'</p>'}</div>`}
@@ -482,7 +491,7 @@ async function addPhoto(file){if(file.type==='application/pdf'||/\.pdf$/i.test(f
 let VW=null;
 function viewer(ids,i){if(!ids||!ids.length)return;VW={ids,i:i||0,z:false};drawViewer()}
 function drawViewer(){const b=$('#big');b.className='doc';b.innerHTML=`<div class="vt"><button class="btn s" data-a="bigx">${t('إغلاق','Close')}</button><span class="sp n" style="text-align:center">${VW.i+1} / ${VW.ids.length}</span>${VW.ids.length>1?'<button class="btn s" data-a="vprev" aria-label="'+t('السابق','Previous')+'">‹</button><button class="btn s" data-a="vnext" aria-label="'+t('التالي','Next')+'">›</button>':''}<button class="btn s" data-a="vzoom">${VW.z?t('تصغير','Fit'):t('تكبير','Zoom')}</button></div><div class="vs"><img data-ph="${esc(VW.ids[VW.i])}" class="${VW.z?'z':''}" alt="" data-a="vzoom"></div>`;b.hidden=false;hydrate()}
-async function oShare(d,i){const o=(d.orig||[])[i];if(!o||!DB)return;try{const u=await tx('ph','readonly',s=>s.get(o.id));const b=await (await fetch(u)).blob();await give(o.name||'document.pdf',b,'application/pdf')}catch(e){toast(t('الملف مش موجود على الجهاز ده','The file is not on this device'))}}
+async function oShare(d,i){const o=(d.orig||[])[i];if(!o||!HASDB)return;try{const u=await tx('ph','readonly',s=>s.get(o.id));const b=await (await fetch(u)).blob();await give(o.name||'document.pdf',b,'application/pdf')}catch(e){toast(t('الملف مش موجود على الجهاز ده','The file is not on this device'))}}
 function csv(rows){return '﻿'+rows.map(r=>r.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\r\n')}
 async function give(name,data,type){const file=new File([data],name,{type});
   try{if(navigator.maxTouchPoints>0&&navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file]});return true}}catch(e){if(e&&e.name==='AbortError')return false}
@@ -492,12 +501,12 @@ function doExport(v){let name,data;
   else{name='yiwu-quotes.csv';data=csv([[t('المنتج','Product'),t('المورد','Supplier'),t('المكان','Location'),'WeChat',t('السعر ¥','Price ¥'),'MOQ',t('قطع/كرتونة','Pcs/carton'),t('طول','L'),t('عرض','W'),t('ارتفاع','H'),t('وزن الكرتونة','Carton kg'),t('مدة التوريد','Lead days'),t('الشحن','Shipping'),t('واصل ج.م','Landed EGP'),t('سعر البيع','Sale price'),t('ربح القطعة','Profit/pc'),t('الهامش %','Margin %'),t('العينة','Sample'),t('ملاحظات','Notes')]].concat(list('q').map(q=>{const c=calc(q)||{},s=S.items[q.sid]||{};const f=x=>x==null?'':Math.round(x*100)/100;return[q.prod,s.name,s.booth,s.wechat,q.price,q.moq,q.pcs,q.L,q.W,q.H,q.kg,q.lead,c.mode==='air'?t('جوي','Air'):t('بحري','Sea'),f(c.landed),q.sale,f(c.profit),f(c.margin),q.sample==='got'?t('استلمتها','Received'):q.sample==='asked'?t('اتطلبت','Requested'):'',q.note]})))}
   give(name,data,'text/csv')}
 async function bkMake(){const photos={},ids=new Set();Object.values(S.items).forEach(x=>{if(!x.del){(x.ph||[]).forEach(p=>ids.add(p));(x.orig||[]).forEach(o=>ids.add(o.id))}});
-  try{if(DB)for(const id of ids){const d=await tx('ph','readonly',s=>s.get(id));if(d)photos[id]=d}}catch(e){}
+  try{if(HASDB)for(const id of ids){const d=await tx('ph','readonly',s=>s.get(id));if(d)photos[id]=d}}catch(e){}
   const data=JSON.stringify({app:'yiwu',v:1,at:Date.now(),items:Object.values(S.items),photos}),d=new Date();
   BK={name:'yiwu-backup-'+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'.json',data,n:Object.keys(photos).length};render()}
 async function bkSend(){if(!BK)return;if(await give(BK.name,BK.data,'application/json')){S.dirty=0;S.bk=Date.now();save();BK=null;render();toast(t('تمام. اتأكد إن الملف وصل الجهاز التاني.','Done. Check the file reached the other device.'))}}
 async function bkImport(file){try{const o=JSON.parse(await file.text());if(!o||o.app!=='yiwu'||!Array.isArray(o.items))throw 0;
-    const n=mergeIn(o.items);let p=0;if(DB&&o.photos)for(const id of Object.keys(o.photos)){const d=o.photos[id];if(typeof d==='string'&&(d.startsWith('data:image/')||d.startsWith('data:application/pdf'))){await tx('ph','readwrite',s=>s.put(d,id));p++}}
+    const n=mergeIn(o.items);let p=0;if(HASDB&&o.photos)for(const id of Object.keys(o.photos)){const d=o.photos[id];if(typeof d==='string'&&(d.startsWith('data:image/')||d.startsWith('data:application/pdf'))){await tx('ph','readwrite',s=>s.put(d,id));p++}}
     save();render();toast(t('اتدمج: '+n+' عنصر جديد أو أحدث، '+p+' صورة','Merged: '+n+' new or newer items, '+p+' photos'))}
   catch(e){toast(t('الملف ده مش نسخة احتياطية من التطبيق','This file is not a backup from this app'))}}
 
@@ -513,7 +522,7 @@ document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!
   else if(a==='close')closeSheet();
   else if(a==='save'){if(F.k==='sync'){sySave();return}if(doSave()){closeSheet();toast(t('اتحفظ','Saved'))}}
   else if(a==='saveQ'){const it=doSave();if(it){openForm('q',{sid:it.id,sample:'no'});toast(t('اتحفظ المورد','Supplier saved'))}}
-  else if(a==='del'){if(!F.arm){F.arm=true;el.textContent=t('أكيد؟ اضغط تاني','Sure? Tap again');return}const dead=S.items[F.w.id];if(dead.k==='d'&&DB){const ids=(dead.ph||[]).concat((dead.orig||[]).map(o=>o.id));tx('ph','readwrite',st=>{ids.forEach(x=>st.delete(x))}).catch(()=>{});put({id:dead.id,k:'d',del:1})}else put(Object.assign({},dead,{del:1}));closeSheet();toast(t('اتحذف','Deleted'))}
+  else if(a==='del'){if(!F.arm){F.arm=true;el.textContent=t('أكيد؟ اضغط تاني','Sure? Tap again');return}const dead=S.items[F.w.id];if(dead.k==='d'&&HASDB){const ids=(dead.ph||[]).concat((dead.orig||[]).map(o=>o.id));tx('ph','readwrite',st=>{ids.forEach(x=>st.delete(x))}).catch(()=>{});put({id:dead.id,k:'d',del:1})}else put(Object.assign({},dead,{del:1}));closeSheet();toast(t('اتحذف','Deleted'))}
   else if(a==='star'){F.w.stars=num(el.dataset.v)===num(F.w.stars)?0:num(el.dataset.v);drawForm()}
   else if(a==='rmph'){F.w.ph.splice(+el.dataset.i,1);drawForm()}
   else if(a==='img')viewer(F.w.ph,+el.dataset.i);
@@ -558,7 +567,7 @@ document.addEventListener('input',e=>{const el=e.target;
   if(el.id==='sq'){sQ=el.value;$('#sl').innerHTML=sList();return}
   if(el.id==='cvC'||el.id==='cvE'||el.id==='cvU'){const c=cfg(),v=num(el.value)||0,egp=el.id==='cvC'?v*c.cny:el.id==='cvU'?v*c.usd:v;
     if(el.id!=='cvC')$('#cvC').value=(egp/c.cny).toFixed(2);if(el.id!=='cvE')$('#cvE').value=egp.toFixed(0);if(el.id!=='cvU')$('#cvU').value=(egp/c.usd).toFixed(2)}});
-document.addEventListener('change',e=>{const el=e.target;if(el.id==='phIn'&&el.files[0]&&DB)addPhoto(el.files[0]);if(el.id==='imIn'&&el.files[0]){bkImport(el.files[0]);el.value=''}});
+document.addEventListener('change',e=>{const el=e.target;if(el.id==='phIn'&&el.files[0]&&HASDB)addPhoto(el.files[0]);if(el.id==='imIn'&&el.files[0]){bkImport(el.files[0]);el.value=''}});
 document.addEventListener('submit',e=>e.preventDefault());
 init();
 </script>
