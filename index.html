@@ -502,7 +502,10 @@ function drawForm(){const d=spec(F.k);$('#shT').textContent=(F.isNew&&F.k!=='cfg
 function doSave(){const d=spec(F.k);if(d.req&&!String(F.w[d.req]??'').trim()){toast(t('اكتب ','Enter ')+d.f.find(f=>f[0]===d.req)[1]+t(' الأول',' first'));const el=$('#f_'+d.req);if(el)el.focus();return null}
   const it=Object.assign({},F.w,{k:F.k,id:F.k==='cfg'?'cfg':(F.w.id||nid(F.k+'_'))});if(F.k==='s')it.st=it.st||'new';if(F.k==='g'){it.st=it.st||'todo';it.pri=it.pri||'B';it.kind=it.kind||'ex'}if(F.k==='d')it.type=it.type||'other';if(F.k==='i')it.type=it.type||'other';if(F.k==='e'){it.cur=it.cur||'CNY';it.cat=it.cat||'food'}
   put(it);return it}
-function closeSheet(){$('#sheet').hidden=true;F=null;render()}
+/* الرجوع للمورد أو المنتج اللي اتفتح منه عرض السعر */
+function parentRef(){if(!F||!['s','g'].includes(F.k)||F.isNew||!F.w.id)return null;const cur=S.items[F.w.id],strip=o=>{const x=Object.assign({},o);delete x.u;return JSON.stringify(x)};
+  if(cur&&strip(Object.assign({},cur,F.w,{k:F.k}))!==strip(cur))put(Object.assign({},cur,F.w,{k:F.k,id:F.w.id}));return{k:F.k,id:F.w.id}}
+function closeSheet(){const b=F&&F.back;if(b&&S.items[b.id]&&!S.items[b.id].del){openForm(b.k,S.items[b.id]);render();return}$('#sheet').hidden=true;F=null;render()}
 function toast(m){const el=$('#toast');el.textContent=m;el.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>el.hidden=true,2600)}
 function big(z,a,isImg){const b=$('#big');b.className='';b.innerHTML=isImg?`<img data-ph="${esc(z)}" alt=""><div class="a">${t('اضغط للرجوع','Tap to go back')}</div>`:`<div class="z">${esc(z)}</div><div class="a">${esc(a||'')}</div>`;b.hidden=false;if(isImg)hydrate()}
 function shrink(file,mx,q){return new Promise((res,rej)=>{const img=new Image(),url=URL.createObjectURL(file);img.onload=()=>{const s=Math.min(1,(mx||1200)/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);res(c.toDataURL('image/jpeg',q||.72))};img.onerror=rej;img.src=url})}
@@ -578,13 +581,13 @@ document.addEventListener('click',e=>{if(e.target.closest('a.ext'))return;const 
   if(a==='addS')openForm('s',{st:'new'});
   else if(a==='editS')openForm('s',S.items[id]);
   else if(a==='addQ')openForm('q',{sample:'no'});
-  else if(a==='editQ')openForm('q',S.items[id]);
+  else if(a==='editQ'){const b=parentRef();openForm('q',S.items[id]);F.back=b}
   else if(a==='addE')openForm('e',{cur:'CNY',cat:'food'});
   else if(a==='editE')openForm('e',S.items[id]);
   else if(a==='cfg')openForm('cfg',cfg());
   else if(a==='close')closeSheet();
   else if(a==='save'){if(F.k==='sync'){sySave();return}if(doSave()){closeSheet();toast(t('اتحفظ','Saved'))}}
-  else if(a==='saveQ'){const it=doSave();if(it){openForm('q',{sid:it.id,sample:'no'});if(navigator.maxTouchPoints>0&&HASDB){const c=$('#phCam');if(c)c.click()}}}
+  else if(a==='saveQ'){const it=doSave();if(it){openForm('q',{sid:it.id,sample:'no'});F.back={k:'s',id:it.id};if(navigator.maxTouchPoints>0&&HASDB){const c=$('#phCam');if(c)c.click()}}}
   else if(a==='del'){if(!F.arm){F.arm=true;el.textContent=t('أكيد؟ اضغط تاني','Sure? Tap again');return}const dead=S.items[F.w.id];if(dead.k==='d'&&HASDB){const ids=(dead.ph||[]).concat((dead.orig||[]).map(o=>o.id));tx('ph','readwrite',st=>{ids.forEach(x=>st.delete(x))}).catch(()=>{});put({id:dead.id,k:'d',del:1})}else put(Object.assign({},dead,{del:1}));closeSheet();toast(t('اتحذف','Deleted'))}
   else if(a==='star'){F.w.stars=num(el.dataset.v)===num(F.w.stars)?0:num(el.dataset.v);drawForm()}
   else if(a==='rmph'){F.w.ph.splice(+el.dataset.i,1);drawForm()}
@@ -622,7 +625,7 @@ document.addEventListener('click',e=>{if(e.target.closest('a.ext'))return;const 
   else if(a==='addG')openForm('g',{pri:'B',st:'todo',kind:'new'});
   else if(a==='editG')openForm('g',S.items[id]);
   else if(a==='gfilt'){gFilt=el.dataset.v;render()}
-  else if(a==='saveGQ'){const it=doSave();if(it){openForm('q',{prod:it.name,sample:'no'});toast(t('اتحفظ','Saved'))}}
+  else if(a==='saveGQ'){const it=doSave();if(it){openForm('q',{prod:it.name,sample:'no'});F.back={k:'g',id:it.id};toast(t('اتحفظ','Saved'))}}
   else if(a==='syncNow')sync();
   else if(a==='sySet')openForm('sync',{repo:SY.repo||(/\.github\.io$/.test(location.hostname)?location.hostname.split('.')[0]+'/trip-data':''),token:SY.token});
   else if(a==='syOff'){SY.token='';saveSY();syncErr='';closeSheet();toast(t('اتفصلت المزامنة. البيانات لسه على الجهاز.','Sync disconnected. Your data is still on this device.'))}
