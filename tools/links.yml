@@ -1,0 +1,41 @@
+# This file belongs in the PRIVATE data repository (trip-data), at:  .github/workflows/links.yml
+#
+# What it does: when the trip app drops a yiwugo link into inbox/, this job opens the public
+# yiwugo page, reads the shop and product details, and saves the answer in outbox/ for the app.
+# The reading script is the one published with the app: Hashish10/trip-notes, tools/link-reader.js
+name: Read yiwugo links
+on:
+  push:
+    paths:
+      - 'inbox/**'
+permissions:
+  contents: write
+concurrency:
+  group: read-links
+  cancel-in-progress: false
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            inbox
+            outbox
+      - name: Read the pages
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/link-reader.js" https://raw.githubusercontent.com/Hashish10/trip-notes/main/tools/link-reader.js
+          node "$RUNNER_TEMP/link-reader.js" inbox outbox
+      - name: Save the answers
+        run: |
+          git config user.name "link-reader"
+          git config user.email "link-reader@users.noreply.github.com"
+          git add -A inbox outbox
+          git diff --cached --quiet && exit 0
+          git commit -q -m "links read"
+          for i in 1 2 3 4 5; do
+            git pull -q --rebase origin "$GITHUB_REF_NAME" && git push -q origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 3
+          done
+          exit 1
